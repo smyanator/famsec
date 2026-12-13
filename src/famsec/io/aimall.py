@@ -79,6 +79,7 @@ _ATOMIC_COL_ALIASES: dict[str, str] = {
     "vee(a,a)": "v_ee",
     "v_ee_iqa(a,a)": "v_ee",
     "n(a)": "population",
+    "li(a)": "li",
     "q(a)": "charge",
     "l(a)": "lagrangian",
     "k_scaled(a)": "k_scaled",
@@ -101,19 +102,28 @@ _ATOMIC_COL_ALIASES: dict[str, str] = {
 
 _PAIR_COL_ALIASES: dict[str, str] = {
     "e_iqa_inter(a,b)": "e_int",
+    "e_iqa_inter(a,b)/2": "e_int",
     "e_int(a,b)": "e_int",
     "v_iqa(a,b)": "e_int",
     "v_iqa_inter(a,b)": "e_int",
+    "v_iqa_inter(a,b)/2": "e_int",
     "v_inter(a,b)": "e_int",
     "e_int": "e_int",
     "vne(a,b)": "vne",
+    "vne(a,b)/2": "vne",
     "ven(a,b)": "ven",
+    "ven(a,b)/2": "ven",
     "vee(a,b)": "vee",
+    "vee(a,b)/2": "vee",
     "vnn(a,b)": "vnn",
+    "vnn(a,b)/2": "vnn",
     "veec(a,b)": "veec",
+    "veec(a,b)/2": "veec",
     "veex(a,b)": "v_xc",
+    "veex(a,b)/2": "v_xc",
     "vc_iqa(a,b)": "v_cl",
     "vc_iqa_inter(a,b)": "v_cl",
+    "vc_iqa_inter(a,b)/2": "v_cl",
     "v_cl(a,b)": "v_cl",
     "vcl(a,b)": "v_cl",
     "v_cl_iqa(a,b)": "v_cl",
@@ -121,6 +131,7 @@ _PAIR_COL_ALIASES: dict[str, str] = {
     "vcl": "v_cl",
     "vx_iqa(a,b)": "v_xc",
     "vx_iqa_inter(a,b)": "v_xc",
+    "vx_iqa_inter(a,b)/2": "v_xc",
     "v_xc(a,b)": "v_xc",
     "vxc(a,b)": "v_xc",
     "v_xc_iqa(a,b)": "v_xc",
@@ -168,6 +179,7 @@ class _AtomAccumulator:
     v_ne: float | None = None
     v_ee: float | None = None
     population: float | None = None
+    li: float | None = None
     charge: float | None = None
     lagrangian: float | None = None
     k_scaled: float | None = None
@@ -198,6 +210,7 @@ class _PairAccumulator:
     vee: dict[tuple[str, str], float] = field(default_factory=dict)
     vnn: dict[tuple[str, str], float] = field(default_factory=dict)
     veec: dict[tuple[str, str], float] = field(default_factory=dict)
+    di: dict[tuple[str, str], float] = field(default_factory=dict)
     density_bridges: set[tuple[str, str]] = field(default_factory=set)
 
 
@@ -352,6 +365,7 @@ def _parse_diatomic_table_section(
     pairs: _PairAccumulator,
     *,
     fixed_atom_a: str | None = None,
+    scale: float = 1.0,
 ) -> int:
     """Parse an IQA Diatomic Interaction Energies table."""
     idx = start
@@ -458,7 +472,7 @@ def _parse_diatomic_table_section(
         for col_i, field_name in col_map.items():
             pos = col_i + data_shift
             if pos < len(parts) and _FLOAT_RE.match(parts[pos]):
-                val = _parse_float(parts[pos])
+                val = _parse_float(parts[pos]) * scale
                 if field_name == "e_int":
                     pairs.e_int[(atom_a, atom_b)] = val
                 elif field_name == "v_cl":
@@ -488,16 +502,25 @@ def _parse_delocalization_bonded_section(
     start: int,
     pairs: _PairAccumulator,
 ) -> int:
-    """Parse ``Diatomic Electron Pair Contributions and Delocalization Data`` for ``(Bonded)``."""
+    """Parse ``Diatomic Electron Pair Contributions and Delocalization Data`` for DI & (Bonded)."""
     idx = start
     n_lines = len(lines)
+    di_col_offset: int | None = None
     # Advance to the table header line starting with "Atom A"
     while idx < n_lines:
         stripped = lines[idx].strip()
-        if stripped.lower().startswith("atom a") and "atom b" in stripped.lower():
+        lower = stripped.lower()
+        if lower.startswith("atom a") and "atom b" in lower:
+            tokens = stripped.split()
+            # Tokens after "Atom A Atom B" (4 tokens) are data column headers
+            data_hdrs = [t.lower() for t in tokens[4:]]
+            for off, tok in enumerate(data_hdrs):
+                if tok in ("di(a,b)", "di"):
+                    di_col_offset = 2 + off
+                    break
             idx += 1
             break
-        if stripped.endswith(":") and not stripped.lower().startswith(("see ", "note:")):
+        if stripped.endswith(":") and not lower.startswith(("see ", "note:")):
             return idx
         idx += 1
 
@@ -513,10 +536,14 @@ def _parse_delocalization_bonded_section(
             _ATOM_LABEL_RE.match(parts[0]) and _ATOM_LABEL_RE.match(parts[1])
         ):
             break
+        a = _canonical_atom_label(parts[0])
+        b = _canonical_atom_label(parts[1])
         if "(bonded)" in stripped.lower():
-            a = _canonical_atom_label(parts[0])
-            b = _canonical_atom_label(parts[1])
             pairs.density_bridges.add((a, b))
+        if di_col_offset is not None and di_col_offset < len(parts):
+            tok = parts[di_col_offset]
+            if _FLOAT_RE.match(tok):
+                pairs.di[(a, b)] = _parse_float(tok)
         idx += 1
     return idx
 
@@ -560,6 +587,18 @@ def _ingest_single_int_file(
                     pairs.v_cl[(atom_a, atom_b)] = val
                 elif canonical == "v_xc":
                     pairs.v_xc[(atom_a, atom_b)] = val
+                elif canonical == "vne":
+                    pairs.vne[(atom_a, atom_b)] = val
+                    pairs.ven[(atom_b, atom_a)] = val
+                elif canonical == "ven":
+                    pairs.ven[(atom_a, atom_b)] = val
+                    pairs.vne[(atom_b, atom_a)] = val
+                elif canonical == "vee":
+                    pairs.vee[(atom_a, atom_b)] = val
+                elif canonical == "vnn":
+                    pairs.vnn[(atom_a, atom_b)] = val
+                elif canonical == "veec":
+                    pairs.veec[(atom_a, atom_b)] = val
         return
 
     # Case 2: Single-atom basin file (<atom>.int)
@@ -629,6 +668,7 @@ def _build_molecule(
                 v_ne=acc.v_ne,
                 v_ee=acc.v_ee,
                 population=acc.population,
+                li=acc.li,
                 charge=acc.charge,
                 lagrangian=acc.lagrangian,
                 k_scaled=acc.k_scaled,
@@ -689,6 +729,7 @@ def _build_molecule(
         vee_matrix=_assemble_matrix(pairs.vee),
         vnn_matrix=_assemble_matrix(pairs.vnn),
         veec_matrix=_assemble_matrix(pairs.veec),
+        di_matrix=_assemble_matrix(pairs.di),
         density_bridges=frozenset(bridges_idx),
         metadata=source_meta,
     )
@@ -713,17 +754,25 @@ def parse_aimall_sum(
     lines = src.read_text(encoding="utf-8", errors="replace").splitlines()
     atoms: dict[str, _AtomAccumulator] = {}
     pairs = _PairAccumulator()
+    halved_pairs = _PairAccumulator()
     aimall_version: str | None = None
     mol_energy_ha: float | None = None
+    model_str: str | None = None
+    wfx_title: str | None = None
 
     for header_line in lines[:120]:
         s = header_line.strip()
-        if aimall_version is None and s.lower().startswith("aimsum (version"):
+        sl = s.lower()
+        if aimall_version is None and sl.startswith("aimsum (version"):
             aimall_version = s.replace("AIMSum (", "AIMAll: ").rstrip(")")
-        elif mol_energy_ha is None and "molecular energy e(mol) from the wfx file:" in s.lower():
+        elif mol_energy_ha is None and "molecular energy e(mol) from the wfx file:" in sl:
             tail = s.split(":", 1)[1].strip().split()
             if tail and _FLOAT_RE.match(tail[0]):
                 mol_energy_ha = _parse_float(tail[0])
+        elif model_str is None and sl.startswith("model:"):
+            model_str = s.split(":", 1)[1].strip()
+        elif wfx_title is None and sl.startswith("wfx title:"):
+            wfx_title = s.split(":", 1)[1].strip()
 
     idx = 0
     n_lines = len(lines)
@@ -733,14 +782,18 @@ def parse_aimall_sum(
             idx = _parse_coordinates_section(lines, idx + 1, atoms)
             continue
         # Check diatomic/pairwise BEFORE atomic because "diatomic" contains "atomic"!
-        # Skip the halved "IQA Atomic Contributions to Diatomic..." (/2) tables.
         if (
             "iqa" in lower
             and ("diatomic" in lower or "pairwise" in lower)
             and "interaction" in lower
-            and "atomic contributions to diatomic" not in lower
         ):
-            idx = _parse_diatomic_table_section(lines, idx + 1, atoms, pairs)
+            if "atomic contributions to diatomic" in lower:
+                # Parse halved /2 table as fallback in case full diatomic table is absent
+                idx = _parse_diatomic_table_section(
+                    lines, idx + 1, atoms, halved_pairs, scale=2.0
+                )
+            else:
+                idx = _parse_diatomic_table_section(lines, idx + 1, atoms, pairs)
             continue
         if "diatomic electron pair contributions" in lower:
             idx = _parse_delocalization_bonded_section(lines, idx + 1, pairs)
@@ -759,6 +812,13 @@ def parse_aimall_sum(
             continue
         idx += 1
 
+    # Merge halved /2 fallback entries only for fields not already populated by the full table
+    for attr in ("e_int", "v_cl", "v_xc", "vne", "ven", "vee", "vnn", "veec"):
+        full_map = getattr(pairs, attr)
+        half_map = getattr(halved_pairs, attr)
+        if not full_map and half_map:
+            full_map.update(half_map)
+
     # Auto-merge companion <stem>_atomicfiles/ diatomic .int files if present
     companion = (
         Path(atomicfiles_dir)
@@ -770,6 +830,10 @@ def parse_aimall_sum(
         meta["aimall_version"] = aimall_version
     if mol_energy_ha is not None:
         meta["molecular_energy_hartree"] = mol_energy_ha
+    if model_str is not None:
+        meta["model"] = model_str
+    if wfx_title is not None:
+        meta["wfx_title"] = wfx_title
     if companion.is_dir():
         pair_files = sorted(
             p for p in companion.glob("*.int") if _PAIR_FILENAME_RE.match(p.stem)

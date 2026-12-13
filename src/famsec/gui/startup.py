@@ -77,7 +77,7 @@ def _exe_dir() -> Path:
 
 
 def _candidate_log_dirs() -> list[Path]:
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" and getattr(sys, "frozen", False):
         # Never write inside a (code-signed) FAMSEC.app bundle.
         dirs = [Path.home() / "Library" / "Logs" / "FAMSEC"]
     else:

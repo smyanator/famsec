@@ -85,6 +85,7 @@ class AtomIQA(BaseModel):
     v_ne: float | None = None
     v_ee: float | None = None
     population: float | None = None
+    li: float | None = None
     charge: float | None = None
     lagrangian: float | None = None
     k_scaled: float | None = None
@@ -202,6 +203,7 @@ class MoleculeIQA:
     vee_matrix: NDArray[np.float64] | None = None
     vnn_matrix: NDArray[np.float64] | None = None
     veec_matrix: NDArray[np.float64] | None = None
+    di_matrix: NDArray[np.float64] | None = None
     density_bridges: frozenset[tuple[int, int]] = field(default_factory=frozenset)
     metadata: dict[str, Any] = field(default_factory=dict)
     symmetry_tol: float = DEFAULT_SYMMETRY_TOL_HARTREE
@@ -241,6 +243,9 @@ class MoleculeIQA:
         self.veec_matrix = _validate_and_symmetrize_matrix(
             self.veec_matrix, n, "V_eeC", symmetry_tol=self.symmetry_tol
         )
+        self.di_matrix = _validate_and_symmetrize_matrix(
+            self.di_matrix, n, "DI", symmetry_tol=self.symmetry_tol
+        )
         if self.vne_matrix is not None:
             arr_vne = np.array(self.vne_matrix, dtype=np.float64, copy=True)
             np.fill_diagonal(arr_vne, 0.0)
@@ -258,6 +263,14 @@ class MoleculeIQA:
         ):
             self.e_int_matrix = self.v_cl_matrix + self.v_xc_matrix
             np.fill_diagonal(self.e_int_matrix, 0.0)
+        # If V_cl is omitted but both E_int and V_xc are supplied, derive V_cl = E_int - V_xc.
+        if (
+            self.v_cl_matrix is None
+            and self.e_int_matrix is not None
+            and self.v_xc_matrix is not None
+        ):
+            self.v_cl_matrix = self.e_int_matrix - self.v_xc_matrix
+            np.fill_diagonal(self.v_cl_matrix, 0.0)
 
         self._label_to_idx: dict[str, int] = {a.label: a.index for a in self.atoms}
 

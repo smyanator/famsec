@@ -225,6 +225,11 @@ def stack_reference_systems(
         if all(m.veec_matrix is not None for m in expanded)
         else None
     )
+    di_mat = (
+        np.zeros((total_n, total_n), dtype=np.float64)
+        if all(m.di_matrix is not None for m in expanded)
+        else None
+    )
     bridges: set[tuple[int, int]] = set()
 
     offset = 0
@@ -256,6 +261,8 @@ def stack_reference_systems(
             vnn_mat[offset : offset + k, offset : offset + k] = mol.vnn_matrix
         if veec_mat is not None and mol.veec_matrix is not None:
             veec_mat[offset : offset + k, offset : offset + k] = mol.veec_matrix
+        if di_mat is not None and mol.di_matrix is not None:
+            di_mat[offset : offset + k, offset : offset + k] = mol.di_matrix
         for a, b in mol.density_bridges:
             bridges.add((a + offset, b + offset))
         offset += k
@@ -280,6 +287,7 @@ def stack_reference_systems(
         vee_matrix=vee_mat,
         vnn_matrix=vnn_mat,
         veec_matrix=veec_mat,
+        di_matrix=di_mat,
         density_bridges=frozenset(bridges),
         metadata=stacked_meta,
     )

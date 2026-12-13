@@ -377,3 +377,91 @@ def test_aimall_19_atomicfiles_directory_only(tmp_path: Path) -> None:
     o1 = mol.atoms[mol.label_to_index("O1")]
     assert o1.v_ne == pytest.approx(-181.2)
 
+
+def test_aimall_halved_diatomic_fallback_and_vcl_derivation(tmp_path: Path) -> None:
+    """Halved /2 diatomic table recovers full Eint & Vxc (2x) and auto-derives Vcl = Eint - Vxc."""
+    sum_text = """\
+AIMSum (Version 19.10.12, Professional)
+Model:  Restricted B3LYP
+Wfx Title:  H2O_halved_test
+
+IQA Intraatomic ("Self") Energy Components:
+----------------------------------------------------------------------
+Atom A     E_IQA_Intra(A)         T(A)        Vne(A,A)      Vee(A,A)
+----------------------------------------------------------------------
+O1       -7.4800000000E+01  7.5100000000E+01 -1.812E+02  3.130E+01
+H2       -3.5000000000E-01  4.0000000000E-01 -8.500E-01  1.000E-01
+
+IQA Atomic Contributions to Diatomic "Interaction" Energy Components:
+---------------------------------------------------------------------------------------------
+Atom A Atom B E_IQA_Inter(A,B)/2 Vne(A,B)/2 Ven(A,B)/2 Vee(A,B)/2 Vnn(A,B)/2 VeeC(A,B)/2 VeeX(A,B)/2
+---------------------------------------------------------------------------------------------
+O1     H2    -2.500E-01         -8.000E-01 -2.400E+00  7.500E-01  2.200E+00  8.500E-01  -1.000E-01
+"""
+    p = tmp_path / "halved_only.sum"
+    p.write_text(sum_text, encoding="utf-8")
+    mol = parse_aimall_sum(p)
+
+    assert mol.metadata["model"] == "Restricted B3LYP"
+    assert mol.metadata["wfx_title"] == "H2O_halved_test"
+    assert mol.e_int_matrix is not None and mol.v_xc_matrix is not None
+    assert mol.v_cl_matrix is not None
+    assert mol.e_int_matrix[0, 1] == pytest.approx(-0.50)
+    assert mol.v_xc_matrix[0, 1] == pytest.approx(-0.20)
+    assert mol.v_cl_matrix[0, 1] == pytest.approx(-0.30)
+    assert mol.vne_matrix is not None and mol.ven_matrix is not None
+    assert mol.vne_matrix[0, 1] == pytest.approx(-1.60)
+    assert mol.ven_matrix[0, 1] == pytest.approx(-4.80)
+    assert mol.vne_matrix[1, 0] == pytest.approx(-4.80)
+    assert mol.ven_matrix[1, 0] == pytest.approx(-1.60)
+
+
+def test_aimall_int_pair_parses_all_7_components(tmp_path: Path) -> None:
+    """Pair .int files populate Vne, Ven, Vee, Vnn, VeeC alongside Eint, Vcl, Vxc."""
+    af_dir = tmp_path / "pair7_atomicfiles"
+    af_dir.mkdir()
+    (af_dir / "o1.int").write_text("E_IQA_Intra(A) = -74.8\n", encoding="utf-8")
+    (af_dir / "h2.int").write_text("E_IQA_Intra(A) = -0.35\n", encoding="utf-8")
+    (af_dir / "o1_h2.int").write_text(
+        "E_IQA_Inter(A,B) = -0.50\n"
+        "Vne(A,B) = -1.60\n"
+        "Ven(A,B) = -4.80\n"
+        "Vee(A,B) = 1.50\n"
+        "Vnn(A,B) = 4.40\n"
+        "VeeC(A,B) = 1.70\n"
+        "VeeX(A,B) = -0.20\n",
+        encoding="utf-8",
+    )
+    mol = parse_aimall_int(af_dir)
+    i_o, i_h = mol.label_to_index("O1"), mol.label_to_index("H2")
+    assert mol.vne_matrix is not None and mol.ven_matrix is not None
+    assert mol.vee_matrix is not None and mol.vnn_matrix is not None and mol.veec_matrix is not None
+    assert mol.vne_matrix[i_o, i_h] == pytest.approx(-1.60)
+    assert mol.ven_matrix[i_o, i_h] == pytest.approx(-4.80)
+    assert mol.vne_matrix[i_h, i_o] == pytest.approx(-4.80)
+    assert mol.vee_matrix[i_o, i_h] == pytest.approx(1.50)
+    assert mol.vnn_matrix[i_o, i_h] == pytest.approx(4.40)
+    assert mol.veec_matrix[i_o, i_h] == pytest.approx(1.70)
+    # V_cl auto-derived as E_int - V_xc
+    assert mol.v_cl_matrix is not None
+    assert mol.v_cl_matrix[i_o, i_h] == pytest.approx(-0.30)
+
+
+def test_real_sum_parses_delocalization_indices_and_localization() -> None:
+    """Real AIMAll .sum file populates DI(A,B) matrix, LI(A), and density bridges."""
+    lec = (
+        Path(__file__).resolve().parents[2]
+        / "cukrowski_samples"
+        / "LEC_Trimethylene_Glycol_opt.sum"
+    )
+    if not lec.is_file():
+        pytest.skip("Trimethylene Glycol LEC .sum sample not present")
+    mol = parse_aimall_sum(lec)
+    assert mol.di_matrix is not None
+    assert mol.atoms[0].li is not None and mol.atoms[0].li > 0.0
+    # O1-H2 covalent bond has DI ~ 0.6; non-bonded distant pairs have DI << 0.1
+    assert mol.di_matrix[0, 1] > 0.4
+    assert mol.di_matrix[0, 1] == pytest.approx(mol.di_matrix[1, 0])
+    assert len(mol.density_bridges) == 13
+
+
