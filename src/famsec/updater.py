@@ -24,7 +24,7 @@ from pathlib import Path
 
 from famsec import __version__
 
-GITHUB_REPO = "math12345678/famsec"
+GITHUB_REPO = "smyanator/famsec"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
 

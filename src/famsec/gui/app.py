@@ -27,6 +27,7 @@ from PySide6.QtCore import (
     Signal,
     qInstallMessageHandler,
 )
+from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -222,104 +223,166 @@ class FAMSECMainWindow(QMainWindow):
         root = QWidget(self)
         self.setCentralWidget(root)
         main_layout = QVBoxLayout(root)
-        main_layout.setSpacing(8)
+        main_layout.setContentsMargins(12, 10, 12, 8)
+        main_layout.setSpacing(10)
 
-        main_layout.addWidget(self._build_io_bar())
-        main_layout.addWidget(self._build_controls_bar())
+        # Hidden/synced state controls kept for menu + programmatic compatibility
+        self.unit_combo = QComboBox(self)
+        self.unit_combo.addItems([u.value for u in EnergyUnit])
+        self.unit_combo.setCurrentText(EnergyUnit.KCAL_MOL.value)
+        self.unit_combo.currentIndexChanged.connect(self._on_settings_changed)
+        self.unit_combo.hide()
+
+        self.mode_combo = QComboBox(self)
+        self.mode_combo.addItems(["auto", "full", "fast_eq11", "fast_eq12"])
+        self.mode_combo.currentIndexChanged.connect(self._on_settings_changed)
+        self.mode_combo.hide()
+
+        self.btn_swap = QPushButton("Swap Ref ↔ Fin", self)
+        self.btn_swap.setEnabled(False)
+        self.btn_swap.clicked.connect(self.swap_states)
+        self.btn_swap.hide()
+
+        self._build_menu_bar()
+        main_layout.addWidget(self._build_top_bar())
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_fragment_tab(), "1. Fragment Analysis")
-        self.tabs.addTab(self._build_scanner_tab(), "2. Combinatorial Scanner")
-        self.tabs.addTab(self._build_heatmap_tab(), "3. Pairwise ΔE_int Heatmap")
-        self.tabs.addTab(self._build_xc_tab(), "4. 80XC Interactions")
-        self.tabs.addTab(self._build_pathway_tab(), "5. Pathway (REP-FAMSEC)")
-        self.tabs.addTab(self._build_atoms_tab(), "6. Atom Friendliness")
+        self.tabs.addTab(self._build_fragment_tab(), "Fragments")
+        self.tabs.addTab(self._build_scanner_tab(), "Scan")
+        self.tabs.addTab(self._build_heatmap_tab(), "Heatmap")
+        self.tabs.addTab(self._build_xc_tab(), "80XC Bonds")
+        self.tabs.addTab(self._build_pathway_tab(), "Pathway")
+        self.tabs.addTab(self._build_atoms_tab(), "Atoms")
         self.tabs.currentChanged.connect(self._on_tab_changed)
         main_layout.addWidget(self.tabs, stretch=1)
 
-        self.statusBar().showMessage("Load Reference & Final IQA files (or click Load Demo).")
+        self._setup_status_bar()
+        self.statusBar().showMessage(
+            "Select Reference and Final .sum files, then click Load (or File → Load Demo)."
+        )
         if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
             QTimer.singleShot(1500, lambda: self.check_for_updates(interactive=False))
 
     # ------------------------------------------------------------------
-    # Top bars
+    # Clean Menu Bar, Single Top Bar, & Status Bar ("Less is More")
     # ------------------------------------------------------------------
-    def _build_io_bar(self) -> QGroupBox:
-        box = QGroupBox("Molecular States (AIMAll .sum / .int / *_atomicfiles / .json / .csv)")
-        layout = QHBoxLayout(box)
+    def _build_menu_bar(self) -> None:
+        menu_bar = self.menuBar()
+
+        # File menu
+        file_menu = menu_bar.addMenu("&File")
+        act_ref_file = QAction("Open Reference File...", self)
+        act_ref_file.triggered.connect(lambda: self._browse_state(self.ref_edit, is_dir=False))
+        act_ref_dir = QAction("Open Reference Folder...", self)
+        act_ref_dir.triggered.connect(lambda: self._browse_state(self.ref_edit, is_dir=True))
+        act_fin_file = QAction("Open Final File...", self)
+        act_fin_file.triggered.connect(lambda: self._browse_state(self.fin_edit, is_dir=False))
+        act_fin_dir = QAction("Open Final Folder...", self)
+        act_fin_dir.triggered.connect(lambda: self._browse_state(self.fin_edit, is_dir=True))
+        act_demo = QAction("Load Demo System", self)
+        act_demo.triggered.connect(self.load_demo_states)
+        act_excel = QAction("Formula Excel Generator...", self)
+        act_excel.triggered.connect(self._open_excel_generator)
+        act_quit = QAction("Quit", self)
+        act_quit.triggered.connect(self.close)
+
+        for act in (act_ref_file, act_ref_dir, act_fin_file, act_fin_dir):
+            file_menu.addAction(act)
+        file_menu.addSeparator()
+        file_menu.addAction(act_demo)
+        file_menu.addAction(act_excel)
+        file_menu.addSeparator()
+        file_menu.addAction(act_quit)
+
+        # Options menu (Unit, Mode, Swap)
+        opt_menu = menu_bar.addMenu("&Options")
+        unit_menu = opt_menu.addMenu("Energy Unit")
+        unit_group = QActionGroup(self)
+        for u in EnergyUnit:
+            a = QAction(u.value, self, checkable=True)
+            a.setChecked(u == EnergyUnit.KCAL_MOL)
+            a.triggered.connect(lambda _c, val=u.value: self.unit_combo.setCurrentText(val))
+            unit_group.addAction(a)
+            unit_menu.addAction(a)
+
+        mode_menu = opt_menu.addMenu("Calculation Mode")
+        mode_group = QActionGroup(self)
+        for m_val in ("auto", "full", "fast_eq11", "fast_eq12"):
+            a = QAction(m_val, self, checkable=True)
+            a.setChecked(m_val == "auto")
+            a.triggered.connect(lambda _c, val=m_val: self.mode_combo.setCurrentText(val))
+            mode_group.addAction(a)
+            mode_menu.addAction(a)
+
+        opt_menu.addSeparator()
+        act_swap = QAction("Swap Reference ↔ Final", self)
+        act_swap.triggered.connect(self.swap_states)
+        opt_menu.addAction(act_swap)
+
+        # View menu (Font scaling)
+        view_menu = menu_bar.addMenu("&View")
+        act_inc = QAction("Larger Text (A+)", self)
+        act_inc.triggered.connect(
+            lambda: self.font_size_spin.setValue(self.font_size_spin.value() + 1)
+        )
+        act_dec = QAction("Smaller Text (A-)", self)
+        act_dec.triggered.connect(
+            lambda: self.font_size_spin.setValue(self.font_size_spin.value() - 1)
+        )
+        view_menu.addAction(act_inc)
+        view_menu.addAction(act_dec)
+
+        # Help menu
+        help_menu = menu_bar.addMenu("&Help")
+        act_upd = QAction("Check for Updates...", self)
+        act_upd.triggered.connect(lambda: self.check_for_updates(interactive=True))
+        help_menu.addAction(act_upd)
+
+    def _build_top_bar(self) -> QWidget:
+        """Single calm, uncluttered top bar with only the essential workflow actions."""
+        bar = QWidget()
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
 
         self.ref_edit = QLineEdit()
-        self.ref_edit.setPlaceholderText("Reference state path...")
-        btn_ref_file = QPushButton("Ref File...")
-        btn_ref_file.clicked.connect(lambda: self._browse_state(self.ref_edit, is_dir=False))
-        btn_ref_dir = QPushButton("Ref Dir...")
-        btn_ref_dir.clicked.connect(lambda: self._browse_state(self.ref_edit, is_dir=True))
+        self.ref_edit.setPlaceholderText("Reference (.sum / .json)...")
+        btn_ref = QPushButton("Browse...")
+        btn_ref.clicked.connect(lambda: self._browse_state(self.ref_edit, is_dir=False))
 
         self.fin_edit = QLineEdit()
-        self.fin_edit.setPlaceholderText("Final state path...")
-        btn_fin_file = QPushButton("Fin File...")
-        btn_fin_file.clicked.connect(lambda: self._browse_state(self.fin_edit, is_dir=False))
-        btn_fin_dir = QPushButton("Fin Dir...")
-        btn_fin_dir.clicked.connect(lambda: self._browse_state(self.fin_edit, is_dir=True))
+        self.fin_edit.setPlaceholderText("Final (.sum / .json)...")
+        btn_fin = QPushButton("Browse...")
+        btn_fin.clicked.connect(lambda: self._browse_state(self.fin_edit, is_dir=False))
 
-        btn_load = QPushButton("Load States")
+        btn_load = QPushButton("Load")
         btn_load.setStyleSheet("font-weight: bold;")
         btn_load.clicked.connect(self.load_from_inputs)
 
-        btn_demo = QPushButton("Load Demo")
-        btn_demo.clicked.connect(self.load_demo_states)
-
-        for w in (
-            QLabel("Ref:"),
-            self.ref_edit,
-            btn_ref_file,
-            btn_ref_dir,
-            QLabel("Fin:"),
-            self.fin_edit,
-            btn_fin_file,
-            btn_fin_dir,
-            btn_load,
-            btn_demo,
-        ):
-            layout.addWidget(w)
-        return box
-
-    def _build_controls_bar(self) -> QWidget:
-        bar = QWidget()
-        layout = QHBoxLayout(bar)
-        layout.setContentsMargins(2, 0, 2, 0)
-
-        self.unit_combo = QComboBox()
-        self.unit_combo.addItems([u.value for u in EnergyUnit])
-        self.unit_combo.setCurrentText(EnergyUnit.KCAL_MOL.value)
-        self.unit_combo.setToolTip(
-            "Energy reporting unit (1 Hartree = 627.5095 kcal/mol = 2625.4996 kJ/mol)."
-        )
-        self.unit_combo.currentIndexChanged.connect(self._on_settings_changed)
-
-        self.mode_combo = QComboBox()
-        self.mode_combo.addItems(["auto", "full", "fast_eq11", "fast_eq12"])
-        self.mode_combo.setToolTip(
-            "auto: Full Matrix if available, else Fast Mode.\n"
-            "full: Eq. 7 exact pairwise summation.\n"
-            "fast_eq11: 2*ΔE_add(G) - loc-FAMSEC(G).\n"
-            "fast_eq12: Eq. 12 (matches Cukrowski's Excel workbooks to < 1e-6 kcal/mol)."
-        )
-        self.mode_combo.currentIndexChanged.connect(self._on_settings_changed)
-
-        self.btn_swap = QPushButton("Swap Ref ↔ Fin")
-        self.btn_swap.setEnabled(False)
-        self.btn_swap.setToolTip(
-            "Reverse transition (Fin → Ref) to verify bi-directional antisymmetry."
-        )
-        self.btn_swap.clicked.connect(self.swap_states)
-
-        btn_excel_gen = QPushButton("Formula Excel Generator...")
+        btn_excel_gen = QPushButton("Formula Excel...")
         btn_excel_gen.setToolTip(
             "Generate live-formula Classic / REP / Full Excel workbooks "
             "(supports Multi-RMS repeat counts like 6 x H2O)."
         )
         btn_excel_gen.clicked.connect(self._open_excel_generator)
+
+        layout.addWidget(QLabel("Reference:"))
+        layout.addWidget(self.ref_edit, stretch=1)
+        layout.addWidget(btn_ref)
+        layout.addSpacing(8)
+        layout.addWidget(QLabel("Final:"))
+        layout.addWidget(self.fin_edit, stretch=1)
+        layout.addWidget(btn_fin)
+        layout.addSpacing(8)
+        layout.addWidget(btn_load)
+        layout.addWidget(btn_excel_gen)
+        return bar
+
+    def _setup_status_bar(self) -> None:
+        """Place alignment status and compact text-size controls neatly in the status bar."""
+        sb = self.statusBar()
+        self.alignment_label = QLabel("No states loaded")
+        self.alignment_label.setStyleSheet("color: #555555;")
 
         app_inst = QApplication.instance()
         base_pt = 11
@@ -327,17 +390,17 @@ class FAMSECMainWindow(QMainWindow):
             base_pt = max(10, min(18, app_inst.font().pointSize()))
 
         btn_font_dec = QPushButton("A-")
-        btn_font_dec.setFixedWidth(34)
-        btn_font_dec.setToolTip("Decrease interface text size.")
+        btn_font_dec.setFixedWidth(30)
+        btn_font_dec.setToolTip("Smaller text")
         self.font_size_spin = QSpinBox()
         self.font_size_spin.setRange(9, 22)
         self.font_size_spin.setValue(base_pt)
         self.font_size_spin.setSuffix(" pt")
-        self.font_size_spin.setToolTip("Adjust application font size for readability.")
+        self.font_size_spin.setToolTip("Adjust text size")
         self.font_size_spin.valueChanged.connect(self._apply_font_size)
         btn_font_inc = QPushButton("A+")
-        btn_font_inc.setFixedWidth(34)
-        btn_font_inc.setToolTip("Increase interface text size.")
+        btn_font_inc.setFixedWidth(30)
+        btn_font_inc.setToolTip("Larger text")
         btn_font_dec.clicked.connect(
             lambda: self.font_size_spin.setValue(self.font_size_spin.value() - 1)
         )
@@ -345,29 +408,11 @@ class FAMSECMainWindow(QMainWindow):
             lambda: self.font_size_spin.setValue(self.font_size_spin.value() + 1)
         )
 
-        btn_check_update = QPushButton("Check Updates")
-        btn_check_update.setToolTip(
-            f"Check GitHub Releases for a newer version of FAMSEC (current: v{__version__})."
-        )
-        btn_check_update.clicked.connect(lambda: self.check_for_updates(interactive=True))
-
-        self.alignment_label = QLabel("No states loaded")
-        self.alignment_label.setStyleSheet("color: #555555; font-weight: 500;")
-
-        layout.addWidget(QLabel("Unit:"))
-        layout.addWidget(self.unit_combo)
-        layout.addWidget(QLabel("Mode:"))
-        layout.addWidget(self.mode_combo)
-        layout.addWidget(self.btn_swap)
-        layout.addWidget(btn_excel_gen)
-        layout.addWidget(QLabel("Font:"))
-        layout.addWidget(btn_font_dec)
-        layout.addWidget(self.font_size_spin)
-        layout.addWidget(btn_font_inc)
-        layout.addWidget(btn_check_update)
-        layout.addStretch(1)
-        layout.addWidget(self.alignment_label)
-        return bar
+        sb.addPermanentWidget(self.alignment_label)
+        sb.addPermanentWidget(QLabel("  "))
+        sb.addPermanentWidget(btn_font_dec)
+        sb.addPermanentWidget(self.font_size_spin)
+        sb.addPermanentWidget(btn_font_inc)
 
     def check_for_updates(self, *, interactive: bool = False) -> None:
         """Check GitHub Releases in the background and offer 1-click self-update."""
