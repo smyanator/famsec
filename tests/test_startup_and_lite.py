@@ -89,7 +89,7 @@ def test_core_imports_do_not_eagerly_load_native_libraries() -> None:
         " if m in sys.modules]\n"
         "assert not bad, bad\n"
         "from famsec import FAMSECEngine, MoleculeIQA, __version__\n"
-        "assert __version__ == '0.1.5'\n"
+        "assert __version__ == '0.1.6'\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True, env=_subprocess_env())
 

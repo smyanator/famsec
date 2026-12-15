@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.1.5"
+__version__ = "0.1.6"
 
 _LAZY_EXPORTS: dict[str, str] = {
     "FAMSECEngine": "famsec.core.engine",
