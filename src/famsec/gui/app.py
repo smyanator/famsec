@@ -27,7 +27,7 @@ from PySide6.QtCore import (
     Signal,
     qInstallMessageHandler,
 )
-from PySide6.QtGui import QAction, QActionGroup
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -127,11 +127,19 @@ _ROW_TOOLTIPS: dict[str, str] = {
 }
 
 
+def _make_bold(widget: QWidget) -> None:
+    """Apply native bold font weight without stylesheets so A-/A+ scaling still applies."""
+    font = widget.font()
+    font.setBold(True)
+    widget.setFont(font)
+
+
 class _PlotPane(QWidget):
     """Reusable container holding an interactive Matplotlib FigureCanvas + zoom/pan toolbar."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setMinimumHeight(260)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(2)
@@ -143,15 +151,25 @@ class _PlotPane(QWidget):
     def figure(self) -> Figure | None:
         return self._figure
 
-    def set_figure(self, fig: Figure) -> None:
+    def clear(self) -> None:
+        """Remove any active canvas/toolbar and close the underlying Matplotlib figure."""
         if self._toolbar is not None:
             self._layout.removeWidget(self._toolbar)
             self._toolbar.deleteLater()
+            self._toolbar = None
         if self._canvas is not None:
             self._layout.removeWidget(self._canvas)
             self._canvas.deleteLater()
+            self._canvas = None
         if self._figure is not None:
             plt.close(self._figure)
+            self._figure = None
+
+    def set_figure(self, fig: Figure) -> None:
+        self.clear()
+        # Preserve the designed figure size before FigureCanvasQTAgg resizes it to the widget
+        if not hasattr(fig, "_famsec_orig_size"):
+            fig._famsec_orig_size = tuple(float(v) for v in fig.get_size_inches())  # type: ignore[attr-defined]
         self._figure = fig
         self._canvas = FigureCanvasQTAgg(fig)
         self._toolbar = NavigationToolbar2QT(self._canvas, self)
@@ -356,7 +374,7 @@ class FAMSECMainWindow(QMainWindow):
         btn_fin.clicked.connect(lambda: self._browse_state(self.fin_edit, is_dir=False))
 
         btn_load = QPushButton("Load")
-        btn_load.setStyleSheet("font-weight: bold;")
+        _make_bold(btn_load)
         btn_load.clicked.connect(self.load_from_inputs)
 
         btn_excel_gen = QPushButton("Formula Excel...")
@@ -541,7 +559,7 @@ class FAMSECMainWindow(QMainWindow):
 
         btn_row = QHBoxLayout()
         btn_analyze = QPushButton("Analyze Fragment G")
-        btn_analyze.setStyleSheet("font-weight: bold;")
+        _make_bold(btn_analyze)
         btn_analyze.clicked.connect(self.run_fragment_analysis)
         btn_row.addWidget(btn_analyze)
         left_lay.addLayout(btn_row)
@@ -605,7 +623,7 @@ class FAMSECMainWindow(QMainWindow):
         self.scan_topk_spin.setValue(10)
 
         btn_scan = QPushButton("Run Combinatorial Scan")
-        btn_scan.setStyleSheet("font-weight: bold;")
+        _make_bold(btn_scan)
         btn_scan.clicked.connect(self.run_combinatorial_scan)
 
         btn_exp_scan = QPushButton("Export Scan...")
@@ -649,6 +667,7 @@ class FAMSECMainWindow(QMainWindow):
         )
         self.scan_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.scan_table.setSortingEnabled(True)
+        self.scan_table.sortItems(6, Qt.SortOrder.AscendingOrder)
         self.scan_table.setToolTip("Double-click any row to inspect that fragment in Tab 1.")
         self.scan_table.cellDoubleClicked.connect(self._on_scan_row_double_clicked)
         splitter.addWidget(self.scan_table)
@@ -668,7 +687,7 @@ class FAMSECMainWindow(QMainWindow):
 
         ctrl = QHBoxLayout()
         btn_render = QPushButton("Render Pairwise ΔE_int Heatmap")
-        btn_render.setStyleSheet("font-weight: bold;")
+        _make_bold(btn_render)
         btn_render.clicked.connect(self.render_heatmap)
 
         self.clip_outliers_cb = QCheckBox("Clip outliers (98%)")
@@ -716,7 +735,7 @@ class FAMSECMainWindow(QMainWindow):
         self.xc_filter_combo.currentIndexChanged.connect(self._refresh_xc_table)
 
         btn_classify = QPushButton("Classify Interactions")
-        btn_classify.setStyleSheet("font-weight: bold;")
+        _make_bold(btn_classify)
         btn_classify.clicked.connect(self.run_xc_classification)
 
         btn_save_xc_fig = QPushButton("Save Summary Plot...")
@@ -756,6 +775,7 @@ class FAMSECMainWindow(QMainWindow):
         )
         self.xc_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.xc_table.setSortingEnabled(True)
+        self.xc_table.sortItems(4, Qt.SortOrder.AscendingOrder)
         splitter.addWidget(self.xc_table)
 
         self.xc_plot_pane = _PlotPane()
@@ -801,7 +821,7 @@ class FAMSECMainWindow(QMainWindow):
         left_lay.addWidget(self.pathway_cum_cb)
 
         btn_run_pw = QPushButton("Analyze Pathway")
-        btn_run_pw.setStyleSheet("font-weight: bold;")
+        _make_bold(btn_run_pw)
         btn_run_pw.clicked.connect(self.run_pathway_analysis)
         left_lay.addWidget(btn_run_pw)
 
@@ -837,7 +857,7 @@ class FAMSECMainWindow(QMainWindow):
 
         ctrl = QHBoxLayout()
         btn_refresh = QPushButton("Compute Atom Friendliness")
-        btn_refresh.setStyleSheet("font-weight: bold;")
+        _make_bold(btn_refresh)
         btn_refresh.clicked.connect(self.run_atom_friendliness)
 
         btn_save = QPushButton("Save Friendliness Plot...")
@@ -870,6 +890,7 @@ class FAMSECMainWindow(QMainWindow):
         )
         self.atoms_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.atoms_table.setSortingEnabled(True)
+        self.atoms_table.sortItems(1, Qt.SortOrder.AscendingOrder)
         splitter.addWidget(self.atoms_table)
 
         self.atoms_plot_pane = _PlotPane()
@@ -905,6 +926,19 @@ class FAMSECMainWindow(QMainWindow):
             if item is not None:
                 item.setHidden(bool(query) and query not in item.text().lower())
 
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Ensure background update threads finish cleanly before window destruction."""
+        for attr in ("_update_check_thread", "_update_install_thread"):
+            thread = getattr(self, attr, None)
+            if thread is not None and thread.isRunning():
+                with contextlib.suppress(RuntimeError, TypeError):
+                    thread.disconnect()
+                thread.quit()
+                if not thread.wait(3000):
+                    thread.terminate()
+                    thread.wait(500)
+        super().closeEvent(event)
+
     def _on_settings_changed(self) -> None:
         if self.engine is None:
             return
@@ -912,6 +946,14 @@ class FAMSECMainWindow(QMainWindow):
             self.run_fragment_analysis()
         if self.last_scan_result is not None:
             self.run_combinatorial_scan()
+        if self.heatmap_pane.figure is not None and self.engine.has_full_matrices:
+            self.render_heatmap()
+        if self.last_xc_report is not None and self.engine.has_full_components:
+            self.run_xc_classification()
+        if self.atoms_plot_pane.figure is not None:
+            self.run_atom_friendliness()
+        if self.last_profile_result is not None and len(self.pathway_states) >= 2:
+            self.run_pathway_analysis()
 
     def _on_tab_changed(self, index: int) -> None:
         if (
@@ -953,6 +995,26 @@ class FAMSECMainWindow(QMainWindow):
         self.fin_mol = fin
         self.engine = engine
         self.btn_swap.setEnabled(True)
+
+        # Clear stale results, tables, and plots from any previously loaded states
+        self.last_fragment_result = None
+        self.last_scan_result = None
+        self.last_xc_report = None
+        self.frag_table.setRowCount(0)
+        self.scan_table.setRowCount(0)
+        self.xc_table.setRowCount(0)
+        self.atoms_table.setRowCount(0)
+        self.diag_label.setText("")
+        self.xc_summary_label.setText("")
+        self.atoms_qc_label.setText("")
+        for pane in (
+            self.frag_plot_pane,
+            self.scan_plot_pane,
+            self.heatmap_pane,
+            self.xc_plot_pane,
+            self.atoms_plot_pane,
+        ):
+            pane.clear()
 
         self.atom_list.clear()
         for atom in ref.atoms:
@@ -1123,6 +1185,7 @@ class FAMSECMainWindow(QMainWindow):
             for col_i, num_val in enumerate(num_cols, start=1):
                 self.scan_table.setItem(row_i, col_i, _NumericTableItem(f"{num_val:+.3f}", num_val))
         self.scan_table.setSortingEnabled(True)
+        self.scan_table.sortItems(6, Qt.SortOrder.AscendingOrder)
 
         fig = plot_famsec_bars(scan, top_k=top_k)
         self.scan_plot_pane.set_figure(fig)
@@ -1238,6 +1301,7 @@ class FAMSECMainWindow(QMainWindow):
             for c_i, v in enumerate(vals, start=2):
                 self.xc_table.setItem(r_i, c_i, _NumericTableItem(f"{v:+.3f}", v))
         self.xc_table.setSortingEnabled(True)
+        self.xc_table.sortItems(4, Qt.SortOrder.AscendingOrder)
 
     def _add_pathway_state(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -1305,8 +1369,11 @@ class FAMSECMainWindow(QMainWindow):
             self, "Export Pathway CSV", "famsec_pathway.csv", "CSV (*.csv)"
         )
         if path:
-            self.last_profile_result.to_dataframe().to_csv(path, index=False)
-            self.statusBar().showMessage(f"Exported pathway table to {path}")
+            try:
+                self.last_profile_result.to_dataframe().to_csv(path, index=False)
+                self.statusBar().showMessage(f"Exported pathway table to {path}")
+            except Exception as exc:
+                QMessageBox.critical(self, "Export Error", str(exc))
 
     def run_atom_friendliness(self) -> None:
         if self.engine is None:
@@ -1363,6 +1430,7 @@ class FAMSECMainWindow(QMainWindow):
             else:
                 self.atoms_table.setItem(i, 7, QTableWidgetItem("—"))
         self.atoms_table.setSortingEnabled(True)
+        self.atoms_table.sortItems(1, Qt.SortOrder.AscendingOrder)
 
         if has_l:
             qc_status = "OK (< 1e-3 a.u.)" if max_abs_l < 1e-3 else "WARNING (>= 1e-3 a.u.)"
@@ -1393,7 +1461,7 @@ class FAMSECMainWindow(QMainWindow):
                 unit = EnergyUnit.parse(self.unit_combo.currentText())
                 export_famsec_workbook(self.engine, path, unit=unit)
                 self.statusBar().showMessage(f"Exported full FAMSEC workbook to {path}")
-            except FAMSECError as exc:
+            except Exception as exc:
                 QMessageBox.critical(self, "Export Error", str(exc))
 
     def _export_fragment_table(self) -> None:
@@ -1406,8 +1474,11 @@ class FAMSECMainWindow(QMainWindow):
             "CSV (*.csv);;JSON (*.json);;Markdown (*.md);;Excel (*.xlsx)",
         )
         if path:
-            export_fragment_result(self.last_fragment_result, path)
-            self.statusBar().showMessage(f"Exported fragment table to {path}")
+            try:
+                export_fragment_result(self.last_fragment_result, path)
+                self.statusBar().showMessage(f"Exported fragment table to {path}")
+            except Exception as exc:
+                QMessageBox.critical(self, "Export Error", str(exc))
 
     def _export_scan_table(self) -> None:
         if self.last_scan_result is None:
@@ -1419,8 +1490,11 @@ class FAMSECMainWindow(QMainWindow):
             "CSV (*.csv);;JSON (*.json);;Markdown (*.md);;Excel (*.xlsx)",
         )
         if path:
-            export_scan_result(self.last_scan_result, path)
-            self.statusBar().showMessage(f"Exported scan results to {path}")
+            try:
+                export_scan_result(self.last_scan_result, path)
+                self.statusBar().showMessage(f"Exported scan results to {path}")
+            except Exception as exc:
+                QMessageBox.critical(self, "Export Error", str(exc))
 
     def _save_figure(self, fig: Figure | None) -> None:
         if fig is None:
@@ -1432,8 +1506,20 @@ class FAMSECMainWindow(QMainWindow):
             "PNG Image (*.png);;PDF Document (*.pdf);;SVG Vector (*.svg)",
         )
         if path:
-            fig.savefig(path, dpi=300, bbox_inches="tight")
-            self.statusBar().showMessage(f"Saved figure to {path}")
+            prev_size = tuple(float(v) for v in fig.get_size_inches())
+            orig_size = getattr(fig, "_famsec_orig_size", None)
+            try:
+                if orig_size is not None:
+                    fig.set_size_inches(*orig_size)
+                fig.savefig(path, dpi=300, bbox_inches="tight")
+                self.statusBar().showMessage(f"Saved figure to {path}")
+            except Exception as exc:
+                QMessageBox.critical(self, "Save Figure Error", str(exc))
+            finally:
+                if orig_size is not None:
+                    fig.set_size_inches(*prev_size)
+                    if fig.canvas is not None:
+                        fig.canvas.draw_idle()
 
     def _open_excel_generator(self) -> None:
         dlg = WorkbookGeneratorDialog(self)
@@ -1541,7 +1627,7 @@ class WorkbookGeneratorDialog(QDialog):
         # Action buttons
         act_row = QHBoxLayout()
         btn_gen = QPushButton("Generate")
-        btn_gen.setStyleSheet("font-weight: bold;")
+        _make_bold(btn_gen)
         btn_gen.clicked.connect(self._generate)
         btn_close = QPushButton("Close")
         btn_close.clicked.connect(self.reject)

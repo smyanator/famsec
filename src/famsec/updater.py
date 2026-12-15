@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,6 +27,13 @@ from famsec import __version__
 
 GITHUB_REPO = "smyanator/famsec"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+_ALLOWED_DOWNLOAD_HOSTS = frozenset(
+    {
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -41,10 +49,20 @@ class ReleaseInfo:
 
 
 def parse_version(raw: str) -> tuple[int, ...]:
-    """Parse a semantic version string such as ``'v0.1.2'`` into ``(0, 1, 2)``."""
+    """Parse a semantic version string such as ``'v0.1.2'`` into ``(0, 1, 2)``.
+
+    Strips pre-release / build suffixes (e.g. ``-rc1``, ``+build7``) from the
+    numeric core so pre-releases never outrank final releases.
+    """
     cleaned = raw.strip().lstrip("vV")
-    nums = [int(m) for m in re.findall(r"\d+", cleaned)]
+    core = re.split(r"[-+a-zA-Z]", cleaned, maxsplit=1)[0]
+    nums = [int(m) for m in re.findall(r"\d+", core)]
     return tuple(nums) if nums else (0,)
+
+
+def _is_prerelease(raw: str) -> bool:
+    cleaned = raw.strip().lstrip("vV")
+    return bool(re.search(r"[-+](?:a|alpha|b|beta|rc|dev)|(?:a|b|rc)\d+", cleaned, re.IGNORECASE))
 
 
 def is_newer_version(remote: str, current: str = __version__) -> bool:
@@ -54,7 +72,10 @@ def is_newer_version(remote: str, current: str = __version__) -> bool:
     max_len = max(len(r_parts), len(c_parts))
     r_pad = r_parts + (0,) * (max_len - len(r_parts))
     c_pad = c_parts + (0,) * (max_len - len(c_parts))
-    return r_pad > c_pad
+    if r_pad != c_pad:
+        return r_pad > c_pad
+    # Same numeric core: final release is newer than a pre-release
+    return _is_prerelease(current) and not _is_prerelease(remote)
 
 
 def check_for_update(
@@ -87,6 +108,12 @@ def check_for_update(
         elif name.lower().endswith(".dmg"):
             mac_url = dl
 
+    if getattr(sys, "frozen", False):
+        if sys.platform == "win32" and not win_url:
+            return None
+        if sys.platform == "darwin" and not mac_url:
+            return None
+
     return ReleaseInfo(
         version=tag.lstrip("vV"),
         tag_name=tag,
@@ -97,6 +124,17 @@ def check_for_update(
     )
 
 
+def _validate_download_url(url: str) -> None:
+    """Ensure update downloads only use HTTPS from trusted GitHub hosts."""
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in _ALLOWED_DOWNLOAD_HOSTS:
+        raise ValueError(
+            f"Refusing to download update from untrusted URL {url!r}. "
+            "Only HTTPS URLs on GitHub release hosts are permitted."
+        )
+
+
 def download_file(
     url: str,
     dest: Path,
@@ -105,6 +143,7 @@ def download_file(
     timeout_sec: float = 60.0,
 ) -> Path:
     """Stream-download ``url`` to ``dest``, invoking ``progress_cb(done, total)``."""
+    _validate_download_url(url)
     req = urllib.request.Request(url, headers={"User-Agent": f"famsec/{__version__}"})
     with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
         total = int(resp.headers.get("Content-Length") or 0)
@@ -118,6 +157,14 @@ def download_file(
                 done += len(chunk)
                 if progress_cb is not None:
                     progress_cb(done, total)
+    if total > 0 and done != total:
+        dest.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Incomplete download: received {done} of {total} bytes from {url}."
+        )
+    if done == 0:
+        dest.unlink(missing_ok=True)
+        raise RuntimeError(f"Empty download received from {url}.")
     return dest
 
 

@@ -45,7 +45,7 @@ class WorkbookVerificationReport(BaseModel):
 
     @property
     def passed(self) -> bool:
-        return not self.missing_sheets and not self.discrepancies
+        return not self.missing_sheets and not self.extra_sheets and not self.discrepancies
 
 
 def _is_number(val: Any) -> bool:
@@ -104,29 +104,48 @@ def verify_excel_workbooks(
                 for c in range(1, max_c + 1):
                     v_ref = ws_ref.cell(r, c).value
                     v_cand = ws_cand.cell(r, c).value
-                    if v_ref is None and v_cand is None:
+                    f_ref = ws_ref_f.cell(r, c).value if ws_ref_f is not None else None
+                    f_cand = ws_cand_f.cell(r, c).value if ws_cand_f is not None else None
+                    has_formula = (isinstance(f_ref, str) and f_ref.startswith("=")) or (
+                        isinstance(f_cand, str) and f_cand.startswith("=")
+                    )
+                    if v_ref is None and v_cand is None and not has_formula:
                         continue
                     cells_checked += 1
                     coord = f"{get_column_letter(c)}{r}"
 
-                    if check_formulas and ws_ref_f is not None and ws_cand_f is not None:
-                        f_ref = ws_ref_f.cell(r, c).value
-                        f_cand = ws_cand_f.cell(r, c).value
-                        if (
-                            isinstance(f_ref, str)
-                            and f_ref.startswith("=")
-                            and not (isinstance(f_cand, str) and f_cand.startswith("="))
+                    if check_formulas and has_formula:
+                        ref_is_fml = isinstance(f_ref, str) and f_ref.startswith("=")
+                        cand_is_fml = isinstance(f_cand, str) and f_cand.startswith("=")
+                        if ref_is_fml and not cand_is_fml:
+                            if len(discrepancies) < max_discrepancies:
+                                discrepancies.append(
+                                    CellDiscrepancy(
+                                        sheet=sheet_name,
+                                        cell=coord,
+                                        kind="missing_formula",
+                                        candidate=repr(f_cand),
+                                        reference=str(f_ref),
+                                    )
+                                )
+                        elif (
+                            ref_is_fml
+                            and cand_is_fml
+                            and str(f_cand).strip() != str(f_ref).strip()
                             and len(discrepancies) < max_discrepancies
                         ):
                             discrepancies.append(
                                 CellDiscrepancy(
                                     sheet=sheet_name,
                                     cell=coord,
-                                    kind="missing_formula",
-                                    candidate=repr(f_cand),
-                                    reference=f_ref,
+                                    kind="formula_mismatch",
+                                    candidate=str(f_cand),
+                                    reference=str(f_ref),
                                 )
                             )
+
+                    if v_ref is None and v_cand is None:
+                        continue
 
                     if _is_number(v_ref) and _is_number(v_cand):
                         diff = abs(float(v_cand) - float(v_ref))

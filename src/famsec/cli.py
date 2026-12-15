@@ -460,7 +460,7 @@ def excel_cmd(
             output,
             mode=cast(WorkbookMode, mode.lower()),
             xc_threshold_kcal=xc_cutoff,
-            ref_image=ref_image,
+            rms_image=ref_image,
             mms_image=mms_image,
             custom_fragments=parsed_custom,
         )

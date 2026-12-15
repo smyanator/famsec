@@ -118,16 +118,15 @@ def _plot_single_fragment_decomposition(
     ax.invert_yaxis()
 
     max_abs = max((abs(v) for v in values), default=1.0)
-    pad = max(max_abs * 0.14, 0.5)
+    pad = max_abs * 0.14 if max_abs > 0.0 else 1.0
     lo = min(0.0, min(values)) - pad
     hi = max(0.0, max(values)) + pad
     ax.set_xlim(lo, hi)
 
     ax.set_xlabel(f"Energy change ({u})", fontsize=11)
-    ax.set_title(
+    fig.suptitle(
         title or f"FAMSEC decomposition: G = {{{frag_str}}} ({res.ref_name} → {res.fin_name})",
         fontsize=11.5,
-        pad=26,
     )
     _apply_journal_axes(ax)
 
@@ -141,7 +140,7 @@ def _plot_single_fragment_decomposition(
         fontsize=9.5,
         ncol=2,
         loc="lower center",
-        bbox_to_anchor=(0.5, 1.01),
+        bbox_to_anchor=(0.5, 1.02),
     )
     return fig
 
@@ -310,11 +309,22 @@ def plot_delta_e_int_heatmap(
     norm = TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
 
     side = max(5.2, min(9.0, 0.35 * n + 2.5))
-    fig, ax = plt.subplots(figsize=(side + 1.0, side), constrained_layout=True)
+    fig, ax = plt.subplots(figsize=(side + 1.0, side), layout="compressed")
 
     im = ax.imshow(mat, cmap=_DIVERGING_CMAP, norm=norm, aspect="equal", interpolation="nearest")
-    cbar = fig.colorbar(im, ax=ax, fraction=0.044, pad=0.03)
-    cbar.set_label(f"$\\Delta E_{{\\mathrm{{int}}}}(A, B)$ ({target_unit.value})", fontsize=10.5)
+    is_clipped = clip_percentile is not None and off_diag.size > 0
+    cbar = fig.colorbar(
+        im,
+        ax=ax,
+        fraction=0.044,
+        pad=0.03,
+        extend="both" if is_clipped else "neither",
+    )
+    clip_suffix = f" [clipped {clip_percentile:g}%]" if is_clipped else ""
+    cbar.set_label(
+        f"$\\Delta E_{{\\mathrm{{int}}}}(A, B)$ ({target_unit.value}){clip_suffix}",
+        fontsize=10.5,
+    )
     cbar.ax.tick_params(direction="in", labelsize=9.5)
 
     # Adaptive tick stride so 60-atom and 100-atom heatmaps never overlap labels
@@ -343,6 +353,7 @@ def plot_delta_e_int_heatmap(
     ax.tick_params(direction="out", length=3.0, width=0.7, colors="#222222")
 
     show_ann = (n <= 14) if annotate is None else annotate
+    ann_fmt = ".3f" if target_unit == EnergyUnit.HARTREE else ".1f"
     if show_ann:
         for i in range(n):
             for j in range(n):
@@ -350,7 +361,15 @@ def plot_delta_e_int_heatmap(
                     continue
                 val = mat[i, j]
                 txt_color = "white" if abs(val) > 0.55 * vmax else "#1A1A1A"
-                ax.text(j, i, f"{val:.1f}", ha="center", va="center", color=txt_color, fontsize=7.5)
+                ax.text(
+                    j,
+                    i,
+                    f"{val:{ann_fmt}}",
+                    ha="center",
+                    va="center",
+                    color=txt_color,
+                    fontsize=7.5,
+                )
 
     if save_path is not None:
         out = Path(save_path)
@@ -428,16 +447,21 @@ def plot_pathway_profile(
     )
 
     ax.set_xticks(x)
-    ax.set_xticklabels(x_labels, fontsize=10.0)
+    if cumulative:
+        ax.set_xticklabels(x_labels, fontsize=10.0)
+        ax.set_xlabel("Reaction coordinate state", fontsize=10.5)
+    else:
+        ax.set_xticklabels(x_labels, rotation=30, ha="right", fontsize=9.5)
+        ax.set_xlabel("Transition step", fontsize=10.5)
     ax.set_ylabel(f"Energy change ({unit_str})", fontsize=11)
-    ax.set_title(title or default_title, fontsize=11.5, pad=28)
+    fig.suptitle(title or default_title, fontsize=11.5)
     _apply_journal_axes(ax)
     ax.legend(
         frameon=False,
         fontsize=9.0,
         ncol=5,
         loc="lower center",
-        bbox_to_anchor=(0.5, 1.01),
+        bbox_to_anchor=(0.5, 1.02),
     )
 
     if save_path is not None:
@@ -482,7 +506,7 @@ def plot_xc_classification_summary(
         x - w,
         de_vals,
         width=w,
-        color=STABILIZING_BLUE,
+        color="#2B2B2B",
         edgecolor="#1A1A1A",
         linewidth=0.8,
         label=r"$\Delta E_{\mathrm{int}}$",
@@ -492,7 +516,7 @@ def plot_xc_classification_summary(
         x,
         vcl_vals,
         width=w,
-        color=DESTABILIZING_ORANGE,
+        color="#56B4E9",
         edgecolor="#1A1A1A",
         linewidth=0.8,
         label=r"$\Delta V_{\mathrm{cl}}$",
@@ -502,7 +526,7 @@ def plot_xc_classification_summary(
         x + w,
         vxc_vals,
         width=w,
-        color="#1B9E77",
+        color="#009E73",
         edgecolor="#1A1A1A",
         linewidth=0.8,
         label=r"$\Delta V_{\mathrm{xc}}$",
@@ -513,17 +537,18 @@ def plot_xc_classification_summary(
     ax.set_xticklabels(categories, fontsize=10.5)
     ax.set_ylabel(f"Combined energy change ({u})", fontsize=11)
     default_t = (
-        f"Covalent vs. non-covalent (|V_xc| ≥ {report.xc_threshold_kcal:.0f} kcal/mol): "
+        f"Covalent vs. non-covalent ($|V_{{\\mathrm{{xc}}}}| \\geq$ "
+        f"{report.xc_threshold_kcal:.0f} kcal/mol): "
         f"{report.ref_name} → {report.fin_name}"
     )
-    ax.set_title(title or default_t, fontsize=11.0, pad=28)
+    fig.suptitle(title or default_t, fontsize=11.0)
     _apply_journal_axes(ax)
     ax.legend(
         frameon=False,
         fontsize=9.5,
         ncol=3,
         loc="lower center",
-        bbox_to_anchor=(0.5, 1.01),
+        bbox_to_anchor=(0.5, 1.02),
     )
 
     if save_path is not None:
@@ -552,7 +577,9 @@ def plot_atom_friendliness(
     friend_map = engine.single_atom_friendliness(unit=target_unit)
     items = sorted(friend_map.items(), key=lambda kv: kv[1])
 
-    if len(items) > max_atoms:
+    total_atoms = len(items)
+    truncated = total_atoms > max_atoms
+    if truncated:
         half = max(1, max_atoms // 2)
         items = items[:half] + items[-(max_atoms - half) :]
 
@@ -571,8 +598,11 @@ def plot_atom_friendliness(
     ax.set_yticklabels(labels, fontsize=9.5 if len(labels) <= 20 else 8.5)
     ax.invert_yaxis()
     ax.set_xlabel(f"$\\Delta E_{{\\mathrm{{int}}}}(A, R)$ ({target_unit.value})", fontsize=11)
-    default_t = f"Single-atom environment friendliness: {engine.ref.name} → {engine.fin.name}"
-    ax.set_title(title or default_t, fontsize=11.5, pad=26)
+    trunc_note = f" ({len(labels)} of {total_atoms} atoms shown)" if truncated else ""
+    default_t = (
+        f"Single-atom environment friendliness: {engine.ref.name} → {engine.fin.name}{trunc_note}"
+    )
+    fig.suptitle(title or default_t, fontsize=11.0)
     _apply_journal_axes(ax)
 
     handles = [
@@ -585,7 +615,7 @@ def plot_atom_friendliness(
         fontsize=9.5,
         ncol=2,
         loc="lower center",
-        bbox_to_anchor=(0.5, 1.01),
+        bbox_to_anchor=(0.5, 1.02),
     )
 
     if save_path is not None:

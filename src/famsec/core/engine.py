@@ -411,6 +411,7 @@ class FAMSECEngine:
         for name, res_ha in (
             ("Eq.11 - Full", res_11_full_ha),
             ("Eq.12 - Full", res_12_full_ha),
+            ("Eq.12 - Eq.11", res_12_11_ha),
         ):
             if res_ha is not None:
                 res_kcal = abs(from_hartree(res_ha, EnergyUnit.KCAL_MOL))

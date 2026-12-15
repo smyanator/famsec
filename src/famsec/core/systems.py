@@ -20,7 +20,13 @@ from collections.abc import Sequence
 import numpy as np
 from pydantic import BaseModel, ConfigDict
 
-from famsec.models import AtomAlignmentError, AtomIQA, MissingInteractionDataError, MoleculeIQA
+from famsec.models import (
+    AtomAlignmentError,
+    AtomIQA,
+    MissingInteractionDataError,
+    MoleculeIQA,
+    infer_element,
+)
 from famsec.units import EnergyUnit, from_hartree
 
 
@@ -194,12 +200,13 @@ def stack_reference_systems(
         )
 
     atoms: list[AtomIQA] = []
-    all_have_eint = all(m.has_full_e_int_matrix() for m in expanded)
-    all_have_comp = all(m.has_full_components() for m in expanded)
+    all_have_eint = all(m.e_int_matrix is not None for m in expanded)
+    all_have_vcl = all(m.v_cl_matrix is not None for m in expanded)
+    all_have_vxc = all(m.v_xc_matrix is not None for m in expanded)
 
     e_int_mat = np.zeros((total_n, total_n), dtype=np.float64) if all_have_eint else None
-    v_cl_mat = np.zeros((total_n, total_n), dtype=np.float64) if all_have_comp else None
-    v_xc_mat = np.zeros((total_n, total_n), dtype=np.float64) if all_have_comp else None
+    v_cl_mat = np.zeros((total_n, total_n), dtype=np.float64) if all_have_vcl else None
+    v_xc_mat = np.zeros((total_n, total_n), dtype=np.float64) if all_have_vxc else None
     vne_mat = (
         np.zeros((total_n, total_n), dtype=np.float64)
         if all(m.vne_matrix is not None for m in expanded)
@@ -237,11 +244,17 @@ def stack_reference_systems(
         k = mol.n_atoms
         for local_i, atom in enumerate(mol.atoms):
             global_i = offset + local_i
-            label = (
-                target_labels[global_i]
-                if target_labels is not None
-                else f"{atom.element}{global_i + 1}"
-            )
+            if target_labels is not None:
+                label = target_labels[global_i]
+                target_elem = infer_element(label)
+                if target_elem != atom.element:
+                    raise AtomAlignmentError(
+                        f"Element mismatch at stacked atom {global_i}: RMS has "
+                        f"{atom.label!r} ({atom.element}) but target_labels has "
+                        f"{label!r} ({target_elem})."
+                    )
+            else:
+                label = f"{atom.element}{global_i + 1}"
             atoms.append(
                 atom.model_copy(update={"index": global_i, "label": label})
             )

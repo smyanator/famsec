@@ -10,12 +10,12 @@ Standalone Python package, CLI, and PySide6 desktop application for **FAMSEC** (
 ## Quickstart
 
 ### Option A — Standalone App (No Python Required)
-- **Windows:** Download from the [Releases page](https://github.com/math12345678/famsec/releases/latest):
+- **Windows:** Download from the [Releases page](https://github.com/smyanator/famsec/releases/latest):
   - **`FAMSEC-Windows-Portable.zip`** (recommended): extract the whole folder (do not run from inside the zip) and double-click **`FAMSEC.exe`**. The folder also contains `FAMSEC_Lite.exe`, `FAMSEC_console.exe`, and `FAMSEC_debug.bat`.
   - **`FAMSEC.exe`**: single-file version of the same app.
   - **`FAMSEC_Lite.exe`**: zero-Qt fallback (tkinter) with the full **Formula Excel Generator** (Classic / REP / Full, multi-RMS repeat counts, custom fragments, separate k = 4/5/6 workbooks). It loads no Qt6, shiboken6, OpenGL, or Direct3D DLLs, so it runs even where locked-down Windows 11 machines (HVCI / WDAC / older GPU drivers) block Qt.
   *(If Windows SmartScreen prompts on first launch, click **More info → Run anyway**.)*
-- **macOS:** Download **`FAMSEC-macOS.dmg`** from the [Releases page](https://github.com/math12345678/famsec/releases/latest), open the `.dmg`, and drag **FAMSEC** into **Applications**.
+- **macOS:** Download **`FAMSEC-macOS.dmg`** from the [Releases page](https://github.com/smyanator/famsec/releases/latest), open the `.dmg`, and drag **FAMSEC** into **Applications**.
   *(On first launch for an unsigned app, right-click **FAMSEC** → **Open**.)*
 
 #### Windows troubleshooting
@@ -54,16 +54,16 @@ Every derived cell in generated `.xlsx` workbooks contains a **live Excel formul
 ```bash
 # Classic FAMSEC workbook (exact Cukrowski layout: Molecular Systems, SUM(a.u.), SUM(kcal),
 # Change in E-terms, 2-atom Fragments, 3-atom Fragments + ascending-sorted live blocks)
-famsec excel rms.sum mms.sum --mode classic --output classic.xlsx
+famsec excel mms.sum --ref rms.sum --mode classic --output classic.xlsx
 
 # Full FAMSEC (Classic + REP in one workbook) with 6x stacked monomer RMS
-famsec excel 1H2O.sum:6 hexamer.sum --mode full --xc-threshold 80 --output hexamer_full.xlsx
+famsec excel hexamer.sum --ref 1H2O.sum:6 --mode full --xc-cutoff 80 --output hexamer_full.xlsx
 
 # Include user-specified custom fragments and a separate 4-atom fragment workbook
-famsec excel rms.sum mms.sum --mode full --custom O1,H2,C3 --higher-order 4 --higher-order-out 4atom.xlsx --output full.xlsx
+famsec excel mms.sum --ref rms.sum --mode full --custom-fragment O1,H2,C3 --extra-k 4 --output full.xlsx
 
-# Cell-by-cell audit against a reference workbook (values + live formulas)
-famsec verify-xlsx reference.xlsx generated.xlsx --check-formulas --diff-out diff.xlsx
+# Cell-by-cell audit against a reference workbook (candidate first, reference second)
+famsec verify-xlsx generated.xlsx reference.xlsx --check-formulas --diff-out diff.xlsx
 ```
 
 ## CLI Usage
