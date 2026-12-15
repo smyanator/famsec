@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from itertools import combinations
+from math import comb
 
 import numpy as np
 from numpy.typing import NDArray
@@ -23,17 +24,36 @@ from famsec.models import (
 )
 from famsec.units import EnergyUnit, from_hartree
 
+DEFAULT_MAX_FRAGMENTS = 250_000
+
 
 class FAMSECScanner:
     """High-performance vectorized scanner over combinatorial atom fragments."""
 
-    def __init__(self, engine: FAMSECEngine) -> None:
+    def __init__(
+        self,
+        engine: FAMSECEngine,
+        *,
+        max_fragments: int | None = DEFAULT_MAX_FRAGMENTS,
+    ) -> None:
         if not engine.has_full_matrices or engine.delta_e_int_matrix is None:
             raise MissingInteractionDataError(
                 "Combinatorial scanning requires full (N, N) pairwise E_int matrices "
                 "for both ref and fin states."
             )
         self.engine = engine
+        self.max_fragments = max_fragments
+
+    def _check_combo_limit(self, n_pool: int, size: int) -> None:
+        if self.max_fragments is None:
+            return
+        total = comb(n_pool, size)
+        if total > self.max_fragments:
+            raise InvalidFragmentError(
+                f"Combinatorial scan C({n_pool}, {size}) = {total:,} fragments exceeds "
+                f"the safety limit of {self.max_fragments:,} fragments. Restrict the atom "
+                "pool or pass a larger max_fragments limit."
+            )
 
     def scan_pairs(
         self,
@@ -106,6 +126,7 @@ class FAMSECScanner:
         pool = self._resolve_pool(atom_pool)
         if len(pool) < 3:
             raise InvalidFragmentError("At least 3 atoms are required to scan triples.")
+        self._check_combo_limit(len(pool), 3)
 
         combos_list = list(combinations(pool, 3))
         combos = np.asarray(combos_list, dtype=np.intp)
@@ -171,6 +192,7 @@ class FAMSECScanner:
             return self.scan_triples(atom_pool=pool, unit=unit)
 
         target_unit = EnergyUnit.parse(unit)
+        self._check_combo_limit(len(pool), size)
         combos = np.asarray(list(combinations(pool, size)), dtype=np.intp)
         d_mat = self.engine.delta_e_int_matrix
         assert d_mat is not None

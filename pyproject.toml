@@ -51,6 +51,8 @@ dev = [
 
 [project.scripts]
 famsec = "famsec.cli:main"
+
+[project.gui-scripts]
 famsec-gui = "famsec.gui.app:launch_gui"
 famsec-lite = "famsec.gui.lite:main"
 

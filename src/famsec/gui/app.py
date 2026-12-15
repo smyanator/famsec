@@ -11,8 +11,9 @@ import contextlib
 import os
 import stat
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 
 import matplotlib.pyplot as plt
 import PySide6
@@ -20,6 +21,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolb
 from matplotlib.figure import Figure
 from PySide6.QtCore import (
     QCoreApplication,
+    QEventLoop,
     Qt,
     QThread,
     QTimer,
@@ -176,6 +178,54 @@ class _PlotPane(QWidget):
         self._layout.addWidget(self._toolbar)
         self._layout.addWidget(self._canvas, stretch=1)
         self._canvas.draw()
+
+
+_T = TypeVar("_T")
+
+
+class _BackgroundTaskThread(QThread):
+    """Run a CPU/IO-bound callable off the main Qt thread to prevent UI freezes."""
+
+    def __init__(self, fn: Callable[[], object], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._fn = fn
+        self.result: object = None
+        self.error: BaseException | None = None
+
+    def run(self) -> None:
+        try:
+            self.result = self._fn()
+        except BaseException as exc:
+            self.error = exc
+
+
+def _run_in_background(
+    parent: QWidget,
+    title: str,
+    label: str,
+    fn: Callable[[], _T],
+) -> _T:
+    """Execute ``fn()`` in a background QThread while keeping the Qt event loop responsive."""
+    if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        return fn()
+
+    dlg = QProgressDialog(label, "", 0, 0, parent)
+    dlg.setWindowTitle(title)
+    dlg.setCancelButton(None)
+    dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+    dlg.setMinimumDuration(250)
+
+    loop = QEventLoop(parent)
+    worker = _BackgroundTaskThread(fn, parent=parent)
+    worker.finished.connect(loop.quit)
+    worker.start()
+    loop.exec()
+    worker.wait()
+    dlg.close()
+
+    if worker.error is not None:
+        raise worker.error
+    return cast(_T, worker.result)
 
 
 class _UpdateCheckThread(QThread):
@@ -1163,7 +1213,12 @@ class FAMSECMainWindow(QMainWindow):
         top_k = self.scan_topk_spin.value()
         try:
             scanner = FAMSECScanner(self.engine)
-            scan = scanner.scan_combinations(size, unit=unit)
+            scan = _run_in_background(
+                self,
+                "Running Combinatorial Scan",
+                f"Scanning {size}-atom fragments...",
+                lambda: scanner.scan_combinations(size, unit=unit),
+            )
         except FAMSECError as exc:
             QMessageBox.critical(self, "Scan Error", str(exc))
             return
@@ -1685,35 +1740,45 @@ class WorkbookGeneratorDialog(QDialog):
         ref_tag = self._refs[0][1] if len(self._refs) == 1 else "MultiRMS"
         out_file = out_dir / f"{mms_name}_vs_{ref_tag}_{mode}-FAMSEC-{int(xc_abs)}XC.xlsx"
         try:
-            mms_mol = load_molecule(self._mms_path, name=mms_name)
-            ref_entries = [(load_molecule(p, name=nm), cnt) for p, nm, cnt in self._refs]
-            raw_cust = self.custom_frag_edit.text().strip()
-            custom_frags = (
-                [
-                    [tok.strip() for tok in grp.split(",") if tok.strip()]
-                    for grp in raw_cust.split(";")
-                    if grp.strip()
-                ]
-                if raw_cust
-                else None
-            )
-            saved = generate_formula_workbook(
-                ref_entries,
-                mms_mol,
-                out_file,
-                mode=mode,
-                xc_threshold_kcal=xc_abs,
-                custom_fragments=custom_frags,
-            )
-            msg = f"Saved live-formula workbook:\n{saved}"
-            k_idx = self.extra_k_combo.currentIndex()
-            if k_idx > 0:
-                extra_k = k_idx + 3
-                k_path = out_dir / f"{mms_name}_vs_{ref_tag}_{extra_k}-atom-FAMSEC.xlsx"
-                saved_k = generate_higher_order_fragment_workbook(
-                    ref_entries, mms_mol, extra_k, k_path, xc_threshold_kcal=xc_abs
+            def _do_generate() -> str:
+                assert self._mms_path is not None
+                mms_mol = load_molecule(self._mms_path, name=mms_name)
+                ref_entries = [(load_molecule(p, name=nm), cnt) for p, nm, cnt in self._refs]
+                raw_cust = self.custom_frag_edit.text().strip()
+                custom_frags = (
+                    [
+                        [tok.strip() for tok in grp.split(",") if tok.strip()]
+                        for grp in raw_cust.split(";")
+                        if grp.strip()
+                    ]
+                    if raw_cust
+                    else None
                 )
-                msg += f"\n\nSaved separate {extra_k}-atom workbook:\n{saved_k}"
+                saved = generate_formula_workbook(
+                    ref_entries,
+                    mms_mol,
+                    out_file,
+                    mode=mode,
+                    xc_threshold_kcal=xc_abs,
+                    custom_fragments=custom_frags,
+                )
+                out_msg = f"Saved live-formula workbook:\n{saved}"
+                k_idx = self.extra_k_combo.currentIndex()
+                if k_idx > 0:
+                    extra_k = k_idx + 3
+                    k_path = out_dir / f"{mms_name}_vs_{ref_tag}_{extra_k}-atom-FAMSEC.xlsx"
+                    saved_k = generate_higher_order_fragment_workbook(
+                        ref_entries, mms_mol, extra_k, k_path, xc_threshold_kcal=xc_abs
+                    )
+                    out_msg += f"\n\nSaved separate {extra_k}-atom workbook:\n{saved_k}"
+                return out_msg
+
+            msg = _run_in_background(
+                self,
+                "Generating Excel Workbook",
+                "Building live-formula FAMSEC Excel workbook...",
+                _do_generate,
+            )
             QMessageBox.information(self, "Generated", msg)
         except (FAMSECError, ValueError, OSError) as exc:
             QMessageBox.critical(self, "Generation Error", str(exc))

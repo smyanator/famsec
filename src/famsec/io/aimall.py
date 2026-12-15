@@ -39,11 +39,11 @@ from numpy.typing import NDArray
 from famsec.models import AtomIQA, MoleculeIQA, ParserError
 
 _FLOAT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][+-]?\d+)?$")
-_ATOM_LABEL_RE = re.compile(r"^[A-Za-z]{1,2}\d+$")
-_PAIR_HYPHEN_RE = re.compile(r"^([A-Za-z]{1,2}\d+)-([A-Za-z]{1,2}\d+)$")
-_PAIR_FILENAME_RE = re.compile(r"^([A-Za-z]{1,2}\d+)_([A-Za-z]{1,2}\d+)$")
+_ATOM_LABEL_RE = re.compile(r"^[A-Za-z]{1,3}\d+$")
+_PAIR_HYPHEN_RE = re.compile(r"^([A-Za-z]{1,3}\d+)-([A-Za-z]{1,3}\d+)$")
+_PAIR_FILENAME_RE = re.compile(r"^([A-Za-z]{1,3}\d+)_([A-Za-z]{1,3}\d+)$")
 _INT_BASIN_RE = re.compile(
-    r"(?:basin\s+of\s+atom|atom\s*:)\s*([A-Za-z]{1,2}\d+)",
+    r"(?:basin\s+of\s+atom|atom\s*:)\s*([A-Za-z]{1,3}\d+)",
     re.IGNORECASE,
 )
 _KV_VALUE_RE = re.compile(
@@ -347,12 +347,49 @@ def _parse_atomic_table_section(
                 tok = val_tokens[col_i]
                 if _FLOAT_RE.match(tok):
                     setattr(acc, field_name, _parse_float(tok))
+        elif len(val_tokens) > n_expected_vals:
+            raise ParserError(
+                f"Atomic table row for {parts[0]!r} has {len(val_tokens)} tokens, "
+                f"expected at most {n_expected_vals}: {stripped!r}"
+            )
         else:
-            # Partial row (AIMAll omits uncomputed columns with spaces): use fixed-width slices
-            for _, field_name, left, right in mapped_cols:
-                cell = raw_line[left:right].strip()
-                if cell and _FLOAT_RE.match(cell):
-                    setattr(acc, field_name, _parse_float(cell))
+            # Partial row (AIMAll omits uncomputed columns with spaces): align whole tokens
+            # to header column spans so a shifted column can never slice a float or flip its sign.
+            row_matches = list(_HEADER_TOKEN_RE.finditer(raw_line))[1:]
+            col_lookup = {col_i: field_name for col_i, field_name, _, _ in mapped_cols}
+            assigned: dict[int, str] = {}
+            for m in row_matches:
+                tok = m.group(0)
+                center = 0.5 * (m.start() + m.end())
+                target_col: int | None = None
+                for col_i, (_, left, right) in enumerate(col_bounds):
+                    if left <= center < right or (
+                        col_i == len(col_bounds) - 1 and center >= left
+                    ):
+                        target_col = col_i
+                        break
+                if target_col is None:
+                    raise ParserError(
+                        f"Could not align token {tok!r} in partial row for {parts[0]!r}: "
+                        f"{stripped!r}"
+                    )
+                if target_col in assigned:
+                    raise ParserError(
+                        f"Ambiguous column alignment in partial row for {parts[0]!r} "
+                        f"(multiple tokens in column {target_col}): {stripped!r}"
+                    )
+                assigned[target_col] = tok
+            for col_i, tok in assigned.items():
+                field_name = col_lookup.get(col_i)
+                if field_name is None:
+                    continue
+                if _FLOAT_RE.match(tok):
+                    setattr(acc, field_name, _parse_float(tok))
+                elif tok.lower() not in {"n/a", "na", "--", "-", "*", "nan"}:
+                    raise ParserError(
+                        f"Malformed numeric token {tok!r} in partial row for {parts[0]!r}: "
+                        f"{stripped!r}"
+                    )
         idx += 1
 
     return idx
@@ -803,11 +840,15 @@ def parse_aimall_sum(
             or "atomic electron populations" in lower
             or (
                 "iqa" in lower
-                and "energy" in lower
+                and ("energy" in lower or "energies" in lower)
                 and "diatomic" not in lower
                 and ("atomic" in lower or "intraatomic" in lower)
             )
         ):
+            # Skip spin-resolved (Alpha / Beta Electrons) tables so they never overwrite totals
+            if "alpha" in lower or "beta" in lower:
+                idx += 1
+                continue
             idx = _parse_atomic_table_section(lines, idx + 1, atoms)
             continue
         idx += 1
@@ -819,12 +860,19 @@ def parse_aimall_sum(
         if not full_map and half_map:
             full_map.update(half_map)
 
-    # Auto-merge companion <stem>_atomicfiles/ diatomic .int files if present
-    companion = (
-        Path(atomicfiles_dir)
-        if atomicfiles_dir is not None
-        else src.parent / f"{src.stem}_atomicfiles"
-    )
+    # Auto-merge companion <stem>_atomicfiles/ diatomic .int files if present (case-insensitive)
+    if atomicfiles_dir is not None:
+        companion: Path | None = Path(atomicfiles_dir)
+    else:
+        exact_comp = src.parent / f"{src.stem}_atomicfiles"
+        if exact_comp.is_dir():
+            companion = exact_comp
+        else:
+            target_lower = f"{src.stem}_atomicfiles".lower()
+            companion = next(
+                (p for p in src.parent.iterdir() if p.is_dir() and p.name.lower() == target_lower),
+                None,
+            )
     meta: dict[str, object] = {"parser": "aimall_sum", "source": str(src)}
     if aimall_version is not None:
         meta["aimall_version"] = aimall_version
@@ -834,9 +882,11 @@ def parse_aimall_sum(
         meta["model"] = model_str
     if wfx_title is not None:
         meta["wfx_title"] = wfx_title
-    if companion.is_dir():
+    if companion is not None and companion.is_dir():
         pair_files = sorted(
-            p for p in companion.glob("*.int") if _PAIR_FILENAME_RE.match(p.stem)
+            p
+            for p in companion.iterdir()
+            if p.is_file() and p.suffix.lower() == ".int" and _PAIR_FILENAME_RE.match(p.stem)
         )
         for pf in pair_files:
             _ingest_single_int_file(pf, atoms, pairs)
@@ -850,6 +900,12 @@ def parse_aimall_sum(
         pairs=pairs,
         source_meta=meta,
     )
+
+
+def _list_by_ext(directory: Path, ext: str) -> list[Path]:
+    """Return sorted files in ``directory`` matching ``ext`` case-insensitively."""
+    ext_l = ext.lower()
+    return sorted(p for p in directory.iterdir() if p.is_file() and p.suffix.lower() == ext_l)
 
 
 def parse_aimall_int(
@@ -866,7 +922,7 @@ def parse_aimall_int(
     """
     if isinstance(paths, (str, Path)):
         p = Path(paths)
-        path_list = sorted(p.glob("*.int")) if p.is_dir() else [p]
+        path_list = _list_by_ext(p, ".int") if p.is_dir() else [p]
     else:
         path_list = [Path(x) for x in paths]
 
@@ -902,7 +958,7 @@ class AIMAllParser:
         if path.is_file():
             return path.suffix.lower() in {".sum", ".int"}
         if path.is_dir():
-            return bool(list(path.glob("*.sum")) or list(path.glob("*.int")))
+            return bool(_list_by_ext(path, ".sum") or _list_by_ext(path, ".int"))
         return False
 
     def parse(self, path: Path, *, name: str | None = None) -> MoleculeIQA:
@@ -915,10 +971,16 @@ class AIMAllParser:
             raise ParserError(f"AIMAllParser does not support file extension {path.suffix!r}.")
 
         if path.is_dir():
-            sum_files = sorted(path.glob("*.sum"))
-            if sum_files:
+            sum_files = _list_by_ext(path, ".sum")
+            if len(sum_files) > 1:
+                names = ", ".join(p.name for p in sum_files)
+                raise ParserError(
+                    f"Multiple .sum files found in {path} ({names}); "
+                    "please select a specific .sum file."
+                )
+            if len(sum_files) == 1:
                 return parse_aimall_sum(sum_files[0], name=name or path.name)
-            int_files = sorted(path.glob("*.int"))
+            int_files = _list_by_ext(path, ".int")
             if int_files:
                 return parse_aimall_int(int_files, name=name or path.name)
 

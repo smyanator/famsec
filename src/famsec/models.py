@@ -491,8 +491,11 @@ class ScanResult(BaseModel):
         *,
         by: Literal["mol_famsec", "loc_famsec", "delta_e_int_intra"] = "mol_famsec",
     ) -> list[FragmentScanRecord]:
-        """Return the ``k`` most stabilizing (most negative) fragments."""
-        return sorted(self.records, key=lambda r: getattr(r, by))[:k]
+        """Return the ``k`` most stabilizing (most negative) fragments (NaNs sorted last)."""
+        return sorted(
+            self.records,
+            key=lambda r: (bool(np.isnan(getattr(r, by))), float(getattr(r, by))),
+        )[:k]
 
     def top_destabilizing(
         self,
@@ -500,8 +503,11 @@ class ScanResult(BaseModel):
         *,
         by: Literal["mol_famsec", "loc_famsec", "delta_e_int_intra"] = "mol_famsec",
     ) -> list[FragmentScanRecord]:
-        """Return the ``k`` most destabilizing (most positive) fragments."""
-        return sorted(self.records, key=lambda r: getattr(r, by), reverse=True)[:k]
+        """Return the ``k`` most destabilizing (most positive) fragments (NaNs sorted last)."""
+        return sorted(
+            self.records,
+            key=lambda r: (bool(np.isnan(getattr(r, by))), -float(getattr(r, by))),
+        )[:k]
 
     def to_dataframe(self) -> pd.DataFrame:
         """Convert scan records to a ``pandas.DataFrame``."""
